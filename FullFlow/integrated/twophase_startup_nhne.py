@@ -96,6 +96,9 @@ chamber_volume = 1.687e-3
 nozzle_throat_area = 1.38e-3
 nozzle_expansion_ratio = 5.511
 
+# C* efficiency DO NOT FORGET NEXT TIME
+eta_cstar = 0.8
+
 minimum_combustion_mass_flow = 1.0e-5
 minimum_combustion_residence_time = 1.0e-5
 
@@ -862,7 +865,7 @@ Nozzle = IsentropicNozzle(
     ambient_pressure=ambient_pressure,
     specific_heat_ratio=ChamberGasMap.gamma,
     gas_constant=ChamberGasMap.gas_constant,
-    throat_area=nozzle_throat_area,
+    throat_area=nozzle_throat_area / eta_cstar,
     expansion_ratio=nozzle_expansion_ratio,
 )
 
