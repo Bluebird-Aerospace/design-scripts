@@ -1,5 +1,6 @@
 import numpy as np
 import CoolProp
+from scipy.interpolate import CubicSpline
 
 from fullflow import *
 from thermoprop import *
@@ -22,9 +23,12 @@ G_NHNE = (kappa * G_SPI + G_HEM) / (1 + kappa)
 
 The downstream HEM flash is not phase-imposed to capture two phase stuff
 
+Oxidizer tank blowdown:
+The nitrous tank is modelled as a lumped saturated two-phase volume, and VaPaK blowdown happens when valve open
+
 Oxidizer liquid path:
 The source, wet line, priming volume, interface balance, and NHNE inlet all use a linearized slightly-compressible liquid referenced to saturated
-liquid at the fixed line temperature.
+liquid at the current tank temperature.
 
 Fuel injector:
 Straight SPI. Ethanol is basically an incompressible liquid here for all my intents and purposes
@@ -54,13 +58,16 @@ in_to_m = 1.0 / 39.37
 in3_to_m3 = in_to_m**3
 
 dt = 1e-4
-t_final = 1
+t_final = 1.0
 
 ambient_pressure = 14.67 * psia_to_pa
 
 fuel_temperature = 320.0
 ox_temperature = 288.65
 air_temperature = 300.0
+
+ox_tank_volume = 0.02
+ox_tank_liquid_fraction = 0.8
 
 line_length = 0.4
 line_area = 1e-4
@@ -74,7 +81,7 @@ fuel_main_cda_open = 5.48e-4
 ox_main_cda_open = 5.48e-4
 
 fuel_injector_cda = 2.1e-5
-ox_injector_cda = 7.5e-5
+ox_injector_cda = 7.0e-5
 
 # NHNE discharge coefficient for the ox injector. NOTE: if ox_injector_cda is
 # already a Cd*A, leave this at 1.0. If it is a geometric area, use the
@@ -97,44 +104,81 @@ nozzle_throat_area = 1.38e-3
 nozzle_expansion_ratio = 5.511
 
 # C* efficiency DO NOT FORGET NEXT TIME
-eta_cstar = 0.95
+eta_cstar = 0.8
 
 minimum_combustion_mass_flow = 1.0e-5
 minimum_combustion_residence_time = 1.0e-5
 
 
 
-# One-time reference evaluation at the fixed ox line temperature. do all the coolprop calls first here instead of in the middle
+# One-time reference evaluation of saturated nitrous vs temperature. do all the coolprop calls first here instead of in the middle
 
 _sat_ref = CoolProp.AbstractState("HEOS", "NitrousOxide")
-_sat_ref.update(CoolProp.QT_INPUTS, 0.0, ox_temperature)
-ox_psat_ref = _sat_ref.p()
-ox_source_pressure = ox_psat_ref
-
-# Fuel source pressure is set 18 psi below the ox source pressure to account for 18psi of piston loss
-fuel_source_pressure = ox_source_pressure - 18.0 * psia_to_pa
-ox_rho_sat = _sat_ref.rhomass()
-ox_h_sat = _sat_ref.hmass()
-ox_s_sat = _sat_ref.smass()
-
 _liq_ref = CoolProp.AbstractState("HEOS", "NitrousOxide")
 _liq_ref.specify_phase(CoolProp.iphase_liquid)
 _dp_fd = 1.0e5
-_liq_ref.update(CoolProp.PT_INPUTS, ox_psat_ref + _dp_fd, ox_temperature)
-ox_drho_dp = (_liq_ref.rhomass() - ox_rho_sat) / _dp_fd
+
+sat_temperature_table = np.arange(230.0, 300.01, 1.0)
+_sat_rows = []
+for _T in sat_temperature_table:
+    _sat_ref.update(CoolProp.QT_INPUTS, 0.0, _T)
+    _psat = _sat_ref.p()
+    _rho_l = _sat_ref.rhomass()
+    _u_l = _sat_ref.umass()
+    _h_l = _sat_ref.hmass()
+    _s_l = _sat_ref.smass()
+    _sat_ref.update(CoolProp.QT_INPUTS, 1.0, _T)
+    _rho_v = _sat_ref.rhomass()
+    _u_v = _sat_ref.umass()
+    _liq_ref.update(CoolProp.PT_INPUTS, _psat + _dp_fd, _T)
+    _drho_dp = (_liq_ref.rhomass() - _rho_l) / _dp_fd
+    _sat_rows.append([_psat, _rho_l, _rho_v, _u_l, _u_v, _h_l, _s_l, _drho_dp])
+
+sat_spline = CubicSpline(sat_temperature_table, np.array(_sat_rows))
+
+if not sat_temperature_table[0] < ox_temperature < sat_temperature_table[-1]:
+    raise ValueError("ox_temperature is outside the saturated nitrous table range.")
+
+
+def saturation_properties(temperature):
+    """[Psat, rho_l, rho_v, u_l, u_v, h_l, s_l, drho/dP] at temperature, clamped to the table range"""
+    T = min(max(float(temperature), sat_temperature_table[0]), sat_temperature_table[-1])
+    return sat_spline(T)
+
+
+def ox_tank_inventory(temperature, liquid_mass):
+    """(total mass, internal energy, pressure, liquid enthalpy) of the saturated ox tank"""
+    psat, rho_l, rho_v, u_l, u_v, h_l, _, _ = saturation_properties(temperature)
+    vapor_mass = rho_v * (ox_tank_volume - liquid_mass / rho_l)
+    mass = liquid_mass + vapor_mass
+    energy = liquid_mass * u_l + vapor_mass * u_v
+    return mass, energy, psat, h_l
+
+
+ox_tank_initial_liquid_mass = (
+    ox_tank_liquid_fraction * ox_tank_volume * saturation_properties(ox_temperature)[1]
+)
+(
+    ox_tank_initial_mass,
+    ox_tank_initial_energy,
+    ox_source_pressure,
+    _,
+) = ox_tank_inventory(ox_temperature, ox_tank_initial_liquid_mass)
+
+# Fuel source pressure follows the ox tank pressure minus 18psi of piston loss (connected after the ox tank pressure State is created)
+fuel_source_pressure = State(ox_source_pressure - 18.0 * psia_to_pa)
 
 
 def nitrous_line_liquid(pressure, temperature):
     """
-
-        rho(P) = rho_sat + (drho/dP)|T * (P - Psat)
-
+        rho(P) = rho_sat(T) + (drho/dP)|T * (P - Psat(T))
     """
-    dp = pressure - ox_psat_ref
+    psat, rho_l, _, _, _, h_l, s_l, drho_dp = saturation_properties(temperature)
+    dp = pressure - psat
     return {
-        "density": ox_rho_sat + ox_drho_dp * dp,
-        "enthalpy": ox_h_sat + dp / ox_rho_sat,
-        "entropy": ox_s_sat,
+        "density": rho_l + drho_dp * dp,
+        "enthalpy": h_l + dp / rho_l,
+        "entropy": s_l,
     }
 
 
@@ -258,6 +302,51 @@ class FirstOrderProgress(Component):
     @property
     def dynamics(self):
         return [(self.progress, self.progress_dot)]
+
+
+class SaturatedNitrousTank(Component):
+    """Lumped saturated nitrous tank blowdown.
+    d(M)/dt = -mass_flow_out, d(U)/dt = -mass_flow_out * h_liquid. 
+    we iterate temperature and liquid mass, again TRANSIENT_ONLY so the unlit steady-state solve doesn't make derivatives zero
+    """
+
+    TRANSIENT_ONLY = True
+
+    def __init__(
+        self,
+        name,
+        network,
+        temperature,
+        liquid_mass,
+        total_mass,
+        internal_energy,
+        mass_flow_out,
+        pressure,
+    ):
+        self.mass_dot = 0.0
+        self.energy_dot = 0.0
+        self.setup()
+
+    def evaluate_states(self):
+        mass, energy, psat, h_l = ox_tank_inventory(
+            self.temperature.value,
+            self.liquid_mass.value,
+        )
+        mdot = self.mass_flow_out.value
+
+        self.total_mass.value = mass
+        self.internal_energy.value = energy
+        self.pressure.value = psat
+
+        self.mass_dot = float(-mdot)
+        self.energy_dot = float(-mdot * h_l)
+
+    @property
+    def dynamics(self):
+        return [
+            (self.temperature, self.internal_energy, self.energy_dot),
+            (self.liquid_mass, self.total_mass, self.mass_dot),
+        ]
 
 
 class NHNEOrifice(Component):
@@ -574,6 +663,13 @@ ox_wet_line_mass_flow = State(0.0)
 ox_injector_air_mass_flow = State(0.0)
 ox_injector_liquid_mass_flow = State(0.0)
 
+ox_tank_temperature = State(ox_temperature)
+ox_tank_liquid_mass = State(ox_tank_initial_liquid_mass)
+ox_tank_mass = State(ox_tank_initial_mass)
+ox_tank_internal_energy = State(ox_tank_initial_energy)
+ox_tank_pressure = State(ox_source_pressure)
+fuel_source_pressure <<= ox_tank_pressure - 18.0 * psia_to_pa
+
 ox_valve_outlet_pressure = State(ambient_pressure)
 ox_injector_pressure = State(ambient_pressure)
 ox_air_pressure = State(ambient_pressure)
@@ -592,12 +688,23 @@ ox_injector_liquid_exposure_fraction = smoothstep_state(ox_injector_wet_ramp)
 ox_injector_air_exposed_cda = ox_injector_cda * (1.0 - ox_injector_liquid_exposure_fraction)
 ox_injector_liquid_exposed_cda = ox_injector_cda * ox_injector_liquid_exposure_fraction
 
+OxTank = SaturatedNitrousTank(
+    "Ox Tank",
+    Priming,
+    temperature=ox_tank_temperature,
+    liquid_mass=ox_tank_liquid_mass,
+    total_mass=ox_tank_mass,
+    internal_energy=ox_tank_internal_energy,
+    mass_flow_out=ox_main_valve_mass_flow,
+    pressure=ox_tank_pressure,
+)
+
 OxSourceLiquid = Lookup(
     "Ox Source Liquid",
     Priming,
     nitrous_line_liquid,
-    pressure=ox_source_pressure,
-    temperature=ox_temperature,
+    pressure=ox_tank_pressure,
+    temperature=ox_tank_temperature,
     outputs=("density", "enthalpy", "entropy"),
 )
 
@@ -606,7 +713,7 @@ OxPrimingLiquid = Lookup(
     Priming,
     nitrous_line_liquid,
     pressure=ox_injector_pressure,
-    temperature=ox_temperature,
+    temperature=ox_tank_temperature,
     outputs=("density", "enthalpy", "entropy"),
 )
 
@@ -671,7 +778,7 @@ OxInjectorLiquidOutlet = NHNEOrifice(
     Priming,
     fluid="NitrousOxide",
     upstream_pressure=OxPrimingLiquid.pressure,
-    upstream_temperature=ox_temperature,
+    upstream_temperature=ox_tank_temperature,
     downstream_pressure=chamber_pressure,
     discharge_coefficient=ox_injector_nhne_cd,
     cross_sectional_area=ox_injector_liquid_exposed_cda,
@@ -719,7 +826,7 @@ FIPT_blueline = fplt.Trace(
 
 OIPT_blueline = fplt.Trace(
     x=[0.0, t_final],
-    y=[300.0, 300.0],
+    y=[150.0, 150.0],
     name="OIPT Ignition Blueline",
     role="blueline",
 )
@@ -894,6 +1001,10 @@ Priming.track("Fuel Injector Pressure [psia]", FuelPrimingLiquid.pressure / psia
 Priming.track("Ox Valve Outlet Pressure [psia]", ox_valve_outlet_pressure / psia_to_pa)
 Priming.track("Ox Injector Pressure [psia]", OxPrimingLiquid.pressure / psia_to_pa)
 Priming.track("Chamber Pressure [psia]", chamber_pressure / psia_to_pa)
+Priming.track("Ox Tank Pressure [psia]", ox_tank_pressure / psia_to_pa)
+Priming.track("Ox Tank Temperature [K]", ox_tank_temperature)
+Priming.track("Ox Tank Liquid Mass [kg]", ox_tank_liquid_mass)
+Priming.track("Fuel Source Pressure [psia]", fuel_source_pressure / psia_to_pa)
 
 Priming.track("Fuel Inlet Mass Flow [kg/s]", FuelWetLiquidLine.mass_flow)
 Priming.track("Fuel Injector Air Outlet Mass Flow [kg/s]", FuelInjectorAirOutlet.mass_flow)
@@ -1318,6 +1429,45 @@ result.plot(
     xlabel="Time [s]",
     ylabel="Time [s]",
     title="Combustion Residence Time",
+)
+
+ox_tank_pressure_trace = result.trace(
+    y="Ox Tank Pressure [psia]",
+    x="time",
+    name="Ox Tank Pressure",
+)
+
+result.plot(
+    y=[ox_tank_pressure_trace, ox_injector_pressure],
+    xlabel="Time [s]",
+    ylabel="Pressure [psia]",
+    title="Ox Tank and Injector Pressure",
+)
+
+ox_tank_temperature_trace = result.trace(
+    y="Ox Tank Temperature [K]",
+    x="time",
+    name="Ox Tank Temperature",
+)
+
+result.plot(
+    y=ox_tank_temperature_trace,
+    xlabel="Time [s]",
+    ylabel="Temperature [K]",
+    title="Ox Tank Temperature",
+)
+
+ox_tank_liquid_mass_trace = result.trace(
+    y="Ox Tank Liquid Mass [kg]",
+    x="time",
+    name="Ox Tank Liquid Mass",
+)
+
+result.plot(
+    y=ox_tank_liquid_mass_trace,
+    xlabel="Time [s]",
+    ylabel="Mass [kg]",
+    title="Ox Tank Liquid Mass",
 )
 
 fplt.show()
