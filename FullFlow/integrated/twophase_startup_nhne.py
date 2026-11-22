@@ -64,8 +64,8 @@ psia_to_pa = 6894.76
 in_to_m = 1.0 / 39.37
 in3_to_m3 = in_to_m**3
 
-dt = 1e-4
-t_final = 1.0
+dt = 1e-3
+t_final = 0.7
 
 ambient_pressure = 14.67 * psia_to_pa
 
@@ -73,8 +73,8 @@ fuel_temperature = 320.0
 ox_temperature = 288.65
 air_temperature = 300.0
 
-ox_tank_volume = 0.02
-ox_tank_liquid_fraction = 0.8
+ox_tank_volume = 0.0268
+ox_tank_liquid_fraction = 0.98
 
 line_length = 0.4
 line_area = 1e-4
@@ -88,7 +88,7 @@ fuel_main_cda_open = 5.48e-4
 ox_main_cda_open = 5.48e-4
 
 fuel_injector_cda = 2.1e-5
-ox_injector_cda = 7.0e-5
+ox_injector_cda = 7.5e-5
 
 # NHNE discharge coefficient for the ox injector. NOTE: if ox_injector_cda is
 # already a Cd*A, leave this at 1.0. If it is a geometric area, use the
@@ -111,7 +111,7 @@ nozzle_throat_area = 1.38e-3
 nozzle_expansion_ratio = 5.511
 
 # C* efficiency DO NOT FORGET NEXT TIME
-eta_cstar = 0.8
+eta_cstar = 0.85
 
 g0 = 9.80665
 
