@@ -97,7 +97,7 @@ nozzle_throat_area = 1.38e-3
 nozzle_expansion_ratio = 5.511
 
 # C* efficiency DO NOT FORGET NEXT TIME
-eta_cstar = 0.8
+eta_cstar = 0.95
 
 minimum_combustion_mass_flow = 1.0e-5
 minimum_combustion_residence_time = 1.0e-5
