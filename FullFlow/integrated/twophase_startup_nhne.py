@@ -1,6 +1,7 @@
 import numpy as np
 import CoolProp
 from scipy.interpolate import CubicSpline
+from scipy.optimize import brentq
 
 from fullflow import *
 from thermoprop import *
@@ -30,12 +31,18 @@ Oxidizer liquid path:
 The source, wet line, priming volume, interface balance, and NHNE inlet all use a linearized slightly-compressible liquid referenced to saturated
 liquid at the current tank temperature.
 
+Thrust:
+F = Cf * Pc * At, the classic (ideal) isentropic flow relationship
+If the exit pressure drops below the summerfield criterion the flow is separated and exit pressure held at that value to prevent funky number things from happening TEMPORARY
+Thrust is ramped in as Pc rises above ambient so the unlit chamber gives zero
+
 Fuel injector:
 Straight SPI. Ethanol is basically an incompressible liquid here for all my intents and purposes
 
 Known limitations:
 - Real nitrous below Psat in the line would boil. Two-phase line flow during priming is not resolved by this lumped model. 
 - The HEM term is not clamped at its choke point, so G_HEM falls past its peak at large dP.
+- Better post-flow separation behavior. Not that it'll ever happen.....
 
 Combustion map:
 Set generate_combustion_map = True once to generate the product property map, then set it back to False. Regenerate the map whenever
@@ -105,6 +112,11 @@ nozzle_expansion_ratio = 5.511
 
 # C* efficiency DO NOT FORGET NEXT TIME
 eta_cstar = 0.8
+
+g0 = 9.80665
+
+# Summerfield separation criterion, separated when Pe < ratio * Pa
+separation_pressure_ratio = 0.4
 
 minimum_combustion_mass_flow = 1.0e-5
 minimum_combustion_residence_time = 1.0e-5
@@ -347,6 +359,62 @@ class SaturatedNitrousTank(Component):
             (self.temperature, self.internal_energy, self.energy_dot),
             (self.liquid_mass, self.total_mass, self.mass_dot),
         ]
+
+
+class NozzleThrust(Component):
+    """Thrust F = Cf * Pc * At with flow separation at Summerfield criterion"""
+
+    def __init__(
+        self,
+        name,
+        network,
+        specific_heat_ratio,
+        chamber_pressure,
+        ambient_pressure,
+        throat_area,
+        expansion_ratio,
+        mass_flow,
+        thrust=None,
+        thrust_coefficient=None,
+        specific_impulse=None,
+    ):
+        self.setup()
+
+    def evaluate_states(self):
+        g = max(float(self.specific_heat_ratio.value), 1.01)
+        Pc = max(float(self.chamber_pressure.value), 1.0)
+        Pa = float(self.ambient_pressure.value)
+        At = float(self.throat_area.value)
+        eps = float(self.expansion_ratio.value)
+        mdot = float(self.mass_flow.value)
+
+        def area_ratio(M):
+            return (1.0 / M) * (
+                (2.0 / (g + 1.0)) * (1.0 + 0.5 * (g - 1.0) * M**2)
+            ) ** ((g + 1.0) / (2.0 * (g - 1.0))) - eps
+
+        Me = brentq(area_ratio, 1.0, 50.0)
+        pe_pc = (1.0 + 0.5 * (g - 1.0) * Me**2) ** (-g / (g - 1.0))
+
+        if pe_pc * Pc < separation_pressure_ratio * Pa:
+            pe_pc = min(separation_pressure_ratio * Pa / Pc, 0.99)
+            Me = (2.0 / (g - 1.0) * (pe_pc ** (-(g - 1.0) / g) - 1.0)) ** 0.5
+            eps = (1.0 / Me) * (
+                (2.0 / (g + 1.0)) * (1.0 + 0.5 * (g - 1.0) * Me**2)
+            ) ** ((g + 1.0) / (2.0 * (g - 1.0)))
+
+        cf = (
+            2.0 * g**2 / (g - 1.0)
+            * (2.0 / (g + 1.0)) ** ((g + 1.0) / (g - 1.0))
+            * (1.0 - pe_pc ** ((g - 1.0) / g))
+        ) ** 0.5 + (pe_pc - Pa / Pc) * eps
+
+        ramp = min(1.0, max(0.0, (Pc / Pa - 1.0) / 0.1))
+        thrust = max(cf * Pc * At, 0.0) * ramp
+
+        self.thrust_coefficient.value = cf
+        self.thrust.value = thrust
+        self.specific_impulse.value = thrust / (max(mdot, minimum_combustion_mass_flow) * g0)
 
 
 class NHNEOrifice(Component):
@@ -978,6 +1046,17 @@ Nozzle = IsentropicNozzle(
 
 effective_exit_mass_flow = unreacted_propellant_mass_flow + Nozzle.mass_flow
 
+Thrust = NozzleThrust(
+    "Thrust",
+    Priming,
+    specific_heat_ratio=ChamberGasMap.gamma,
+    chamber_pressure=chamber_pressure,
+    ambient_pressure=ambient_pressure,
+    throat_area=nozzle_throat_area,
+    expansion_ratio=nozzle_expansion_ratio,
+    mass_flow=Nozzle.mass_flow,
+)
+
 Chamber = Volume(
     "Combustion Chamber",
     Priming,
@@ -1019,6 +1098,9 @@ Priming.track("Reacted Propellant Mass Flow [kg/s]", reacted_propellant_mass_flo
 Priming.track("Unreacted Propellant Mass Flow [kg/s]", unreacted_propellant_mass_flow)
 Priming.track("Effective Exit Mass Flow [kg/s]", effective_exit_mass_flow)
 Priming.track("Nozzle Mass Flow [kg/s]", Nozzle.mass_flow)
+Priming.track("Thrust [N]", Thrust.thrust)
+Priming.track("Thrust Coefficient [-]", Thrust.thrust_coefficient)
+Priming.track("Specific Impulse [s]", Thrust.specific_impulse)
 
 Priming.track("Fuel Filled Volume [in3]", fuel_liquid_volume / in3_to_m3)
 Priming.track("Ox Filled Volume [in3]", ox_liquid_volume / in3_to_m3)
@@ -1468,6 +1550,32 @@ result.plot(
     xlabel="Time [s]",
     ylabel="Mass [kg]",
     title="Ox Tank Liquid Mass",
+)
+
+thrust_trace = result.trace(
+    y="Thrust [N]",
+    x="time",
+    name="Thrust",
+)
+
+result.plot(
+    y=thrust_trace,
+    xlabel="Time [s]",
+    ylabel="Thrust [N]",
+    title="Thrust Curve",
+)
+
+isp_trace = result.trace(
+    y="Specific Impulse [s]",
+    x="time",
+    name="Isp",
+)
+
+result.plot(
+    y=isp_trace,
+    xlabel="Time [s]",
+    ylabel="Specific impulse [s]",
+    title="Specific Impulse",
 )
 
 fplt.show()
