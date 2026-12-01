@@ -38,17 +38,18 @@ print("-- DARCY-WEISBACH CALCULATION TOOL FOR SYSTEM PRESSURE DROP -- \n")
 
 # OXIDIZER
 oxidizer = 'NitrousOxide'
+print(f"OXIDIZER {oxidizer} \n")
 T_init_ox = 273.15 #kelvin, initial temperature 
 mdot_ox = 1.22055 #kg/s
 rho_ox = CP.PropsSI('D', 'Q', 0, 'T', T_init_ox, oxidizer) #saturated liquid nitrous oxide density
+print(f"{oxidizer} density: {rho_ox} kg/m^3 \n")
 mu_ox = 0.003237 #saturated liquid nitrous oxide dynamic viscosity, CoolProp doesn't work here for some reason
+print(f"{oxidizer} dynamic viscosity: {mu_ox} \n")
 cv_ox = 32.3 #cv of valve: McMaster 47865K23
 d_pipe_ox = 0.0127 #inner diameter of main ox line. This case, it is inner diameter of hose 4468K814, which is 1/2 inches
 r_pipe_ox = d_pipe_ox / 2
 L_ox = 0.8 #meters, feed line length of oxidizer
 s_inj_ox = 0.2 #injector stiffness, oxidizer
-
-print(f"OXIDIZER {oxidizer} \n")
 
 dP_inj_ox = pc * s_inj_ox #∆p over injector, oxidizer
 print(f"Pressure drop in injector, {oxidizer} side: {dP_inj_ox} Pa \n")
@@ -102,17 +103,18 @@ print(f"TOTAL PRESSURE DROP IN {oxidizer}: {dP_total_ox} Pa \n")
 
 # FUEL
 fuel = 'Ethanol'
+print(f"FUEL {fuel} \n")
 T_init_fuel = 273.15 #kelvin, initial temperature 
 mdot_fuel = 0.43591 #kg/s
 rho_fuel = CP.PropsSI('D', 'Q', 0, 'T', T_init_fuel, fuel) #ethanol density
+print(f"{fuel} density: {rho_fuel} kg/m^3 \n")
 mu_fuel = CP.PropsSI('V', 'T', T_init_fuel, 'P', 101325, fuel) #ethanol dynamic viscosity
+print(f"{fuel} dynamic viscosity: {mu_fuel} \n")
 cv_fuel = 32.3 #cv of valve: McMaster 47865K23
 d_pipe_fuel = 0.0127 #inner diameter of main fuel line. This case, it is inner diameter of hose 4468K814, which is 1/2 inches
 r_pipe_fuel = d_pipe_fuel / 2
 L_fuel = 0.8 #meters, feed line length of fuel
 s_inj_fuel = 0.2 #injector stiffness, fuel
-
-print(f"FUEL {fuel} \n")
 
 dP_inj_fuel = pc * s_inj_fuel #∆p over injector, fuel
 print(f"Pressure drop in injector, {fuel} side: {dP_inj_fuel} Pa \n")
