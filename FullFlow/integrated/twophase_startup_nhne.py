@@ -51,7 +51,7 @@ the propellant temperatures change.
 
 filename = 'NitrousEthanol'
 
-generate_combustion_map = False
+generate_combustion_map = True
 
 mixture_ratio_map_min = 0.2
 mixture_ratio_map_max = 8.0

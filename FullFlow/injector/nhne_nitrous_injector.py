@@ -34,7 +34,7 @@ _sat_ref = CoolProp.AbstractState("HEOS", "NitrousOxide")
 _sat_ref.update(CoolProp.QT_INPUTS, 0.0, ox_temperature)
 ox_source_pressure = _sat_ref.p()
 
-ox_injector_cda = 5.8e-5
+ox_injector_cda = 7.0329e-5
 
 # NHNE discharge coefficient for the ox injector. NOTE: if ox_injector_cda is
 # already a Cd*A, leave this at 1.0. If it is a geometric area, use the

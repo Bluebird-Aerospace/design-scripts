@@ -8,7 +8,7 @@ curvature area """
 
 import math
 
-A= 0.13587 * 25.4**2
+A= 106.7
 w= 0.008 *25.4
 max_height = 3/8 * 25.4
 r=0.6925 *25.4/2
